@@ -26,8 +26,29 @@ type DeploymentMode = typeof VALID_MODES[number];
 export function makeDeploymentRoutes(getDb: () => Db) {
   const r = new Hono();
 
-  // Admin — full config, minus the secret token.
-  r.get('/admin/deployment', async (c) => {
+  // Public — safe subset. Also picks up cf-quick's late-arriving public URL
+  // by re-reading the sidecar file on each poll.
+  r.get('/deployment/status', async (c) => {
+    const conf = refreshDeploymentSync(getDb(), config.CANVAS_DATA_DIR);
+    return c.json({
+      mode: conf.mode,
+      status: conf.status,
+      publicUrl: conf.publicUrl,
+      externallyManaged: config.CANVAS_EXTERNAL_PROXY,
+      publicUrlChangedAt: conf.publicUrlChangedAt,
+      previousPublicUrl: conf.previousPublicUrl,
+    });
+  });
+
+  return r;
+}
+
+export function makeAdminDeploymentRoutes(getDb: () => Db) {
+  const r = new Hono();
+
+  // Admin — full config, minus the secret token. Mounted at /api/admin AFTER
+  // requireUser + requireAdmin middleware in buildApp().
+  r.get('/deployment', async (c) => {
     // Refresh in case cf-quick's public URL just landed in the sidecar file.
     const conf = refreshDeploymentSync(getDb(), config.CANVAS_DATA_DIR);
     return c.json({
@@ -46,7 +67,7 @@ export function makeDeploymentRoutes(getDb: () => Db) {
     });
   });
 
-  r.post('/admin/deployment', async (c) => {
+  r.post('/deployment', async (c) => {
     if (config.CANVAS_EXTERNAL_PROXY) {
       return c.json({ error: 'deployment is externally managed (CANVAS_EXTERNAL_PROXY=1)' }, 409);
     }
@@ -80,23 +101,9 @@ export function makeDeploymentRoutes(getDb: () => Db) {
     return c.body(null, 204);
   });
 
-  r.post('/admin/deployment/apply', async (c) => {
+  r.post('/deployment/apply', async (c) => {
     scheduleRestart('manual apply');
     return c.body(null, 204);
-  });
-
-  // Public — safe subset. Also picks up cf-quick's late-arriving public URL
-  // by re-reading the sidecar file on each poll.
-  r.get('/deployment/status', async (c) => {
-    const conf = refreshDeploymentSync(getDb(), config.CANVAS_DATA_DIR);
-    return c.json({
-      mode: conf.mode,
-      status: conf.status,
-      publicUrl: conf.publicUrl,
-      externallyManaged: config.CANVAS_EXTERNAL_PROXY,
-      publicUrlChangedAt: conf.publicUrlChangedAt,
-      previousPublicUrl: conf.previousPublicUrl,
-    });
   });
 
   return r;

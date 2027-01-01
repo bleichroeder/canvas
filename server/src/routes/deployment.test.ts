@@ -8,8 +8,9 @@ import { Hono } from 'hono';
 import * as schema from '../db/schema';
 import type { Db } from '../db';
 import { runMigrations } from '../db/migrate';
-import { makeDeploymentRoutes } from './deployment';
+import { makeDeploymentRoutes, makeAdminDeploymentRoutes } from './deployment';
 import { makeAdminRoutes } from './admin';
+import { buildApp } from '../app';
 import { requireUser, requireAdmin } from '../middleware/auth';
 import { errorHandler } from '../middleware/error-handler';
 import { createUser } from '../storage/users';
@@ -36,11 +37,13 @@ async function makeFixture() {
 
   const app = new Hono();
   app.onError(errorHandler);
+  // Public deployment status route mounted before admin middleware (mirrors buildApp)
+  app.route('/api', makeDeploymentRoutes(() => db));
   // Admin middleware for /api/admin/* routes
   app.use('/api/admin/*', requireUser(() => db));
   app.use('/api/admin/*', requireAdmin);
-  // Mount deployment routes at /api (they contain /admin/deployment and /deployment/status)
-  app.route('/api', makeDeploymentRoutes(() => db));
+  // Admin deployment routes mounted AFTER admin middleware (mirrors buildApp)
+  app.route('/api/admin', makeAdminDeploymentRoutes(() => db));
   // Also mount unrelated admin routes for completeness
   app.route('/api/admin', makeAdminRoutes(() => db));
 
@@ -256,5 +259,74 @@ describe('POST /api/admin/deployment/apply', () => {
     const { app } = await makeFixture();
     const res = await app.fetch(new Request('http://test/api/admin/deployment/apply', { method: 'POST' }));
     expect(res.status).toBe(401);
+  });
+});
+
+// ── Full buildApp() authorization integration tests ────────────────────────────
+
+describe('buildApp() deployment route authorization', () => {
+  let tmpDir: string;
+  let origExternalProxy: boolean;
+
+  beforeEach(() => {
+    tmpDir = mkdtempSync(join(tmpdir(), 'canvas-dep-buildapp-'));
+    (config as Record<string, unknown>).CANVAS_DATA_DIR = tmpDir;
+    origExternalProxy = config.CANVAS_EXTERNAL_PROXY;
+    (config as Record<string, unknown>).CANVAS_EXTERNAL_PROXY = false;
+  });
+
+  afterEach(() => {
+    rmSync(tmpDir, { recursive: true, force: true });
+    (config as Record<string, unknown>).CANVAS_DATA_DIR = '/data';
+    (config as Record<string, unknown>).CANVAS_EXTERNAL_PROXY = origExternalProxy;
+    mock.restore();
+  });
+
+  async function makeProductionApp() {
+    const db = makeDb();
+    const admin = createUser(db, { label: 'Admin', role: 'admin' });
+    const member = createUser(db, { label: 'Member', role: 'member' });
+    const adminBearer = generateBearer();
+    const memberBearer = generateBearer();
+    createDeviceSession(db, { userId: admin.id, deviceLabel: 'AdminDev', tokenHash: await hashBearer(adminBearer) });
+    createDeviceSession(db, { userId: member.id, deviceLabel: 'MemberDev', tokenHash: await hashBearer(memberBearer) });
+    const app = buildApp(db);
+    return { app, db, adminBearer, memberBearer };
+  }
+
+  test('GET /api/deployment/status stays public while /api/admin/deployment* enforces 401 for anon and 403 for member', async () => {
+    const killSpy = spyOn(process, 'kill').mockImplementation(() => true);
+    const { app, adminBearer, memberBearer } = await makeProductionApp();
+
+    // Public status remains accessible to everyone
+    expect((await anonGet(app, '/api/deployment/status')).status).toBe(200);
+    expect((await authedGet(app, '/api/deployment/status', memberBearer)).status).toBe(200);
+    expect((await authedGet(app, '/api/deployment/status', adminBearer)).status).toBe(200);
+
+    // Anonymous requests to all admin deployment endpoints are rejected with 401
+    expect((await anonGet(app, '/api/admin/deployment')).status).toBe(401);
+    expect((await app.fetch(new Request('http://test/api/admin/deployment', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ mode: 'cf-quick' }),
+    }))).status).toBe(401);
+    expect((await app.fetch(new Request('http://test/api/admin/deployment/apply', {
+      method: 'POST',
+    }))).status).toBe(401);
+
+    // Authenticated non-admin member is rejected with 403
+    expect((await authedGet(app, '/api/admin/deployment', memberBearer)).status).toBe(403);
+    expect((await authedPost(app, '/api/admin/deployment', { mode: 'cf-quick' }, memberBearer)).status).toBe(403);
+    expect((await authedPost(app, '/api/admin/deployment/apply', {}, memberBearer)).status).toBe(403);
+
+    // Denied requests did not schedule a restart or mutate mode
+    const statusAfterDenied = await (await anonGet(app, '/api/deployment/status')).json() as { mode: string };
+    expect(statusAfterDenied.mode).toBe('local');
+    expect(killSpy).not.toHaveBeenCalled();
+
+    // Admin retains full access
+    expect((await authedGet(app, '/api/admin/deployment', adminBearer)).status).toBe(200);
+    expect((await authedPost(app, '/api/admin/deployment', { mode: 'cf-quick' }, adminBearer)).status).toBe(204);
+    expect((await authedPost(app, '/api/admin/deployment/apply', {}, adminBearer)).status).toBe(204);
   });
 });
