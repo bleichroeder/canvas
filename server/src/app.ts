@@ -18,7 +18,7 @@ import { makeProgressRoutes } from './routes/progress';
 import { makeSourceStatusRoutes } from './routes/source-status';
 import { makeSubtitlesRoutes } from './routes/subtitles';
 import { makeSourcesMgmtRoutes } from './routes/sources-mgmt';
-import { makeDeploymentRoutes } from './routes/deployment';
+import { makeDeploymentRoutes, makeAdminDeploymentRoutes } from './routes/deployment';
 import { makeSetupRoutes } from './routes/setup';
 import { makeTelemetryRoutes } from './routes/telemetry';
 import { makeAdminTelemetryRoutes } from './routes/admin-telemetry';
@@ -129,6 +129,7 @@ export function buildApp(
   app.route('/api/source-status',  makeSourceStatusRoutes(() => db));
   app.route('/api/subtitles',      makeSubtitlesRoutes(() => db));
   app.route('/api/admin',          makeAdminRoutes(() => db));
+  app.route('/api/admin',          makeAdminDeploymentRoutes(() => db));
   app.route('/api/admin',          makeAdminTelemetryRoutes(() => db));
   app.route('/api/admin',          makeAdminUpdatesRoutes(() => db, wtClient));
   app.route('/api/sources',        makeSourcesMgmtRoutes(() => db));
